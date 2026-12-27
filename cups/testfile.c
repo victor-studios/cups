@@ -32,6 +32,7 @@
 static int	count_lines(cups_file_t *fp);
 static int	random_tests(void);
 static int	read_write_tests(bool compression);
+static int	seek_tests(bool compression);
 
 
 //
@@ -63,6 +64,10 @@ main(int  argc,				// I - Number of command-line arguments
 
     // Do uncompressed random I/O tests...
     status += random_tests();
+
+    // Do seek tests...
+    status += seek_tests(false);
+    status += seek_tests(true);
 
 #ifndef _WIN32
     // Test fdopen and close without reading...
@@ -872,5 +877,87 @@ read_write_tests(bool compression)	// I - Use compression?
     unlink(compression ? "testfile.dat.gz" : "testfile.dat");
 
   // Return the test status...
+  return (status);
+}
+
+
+//
+// 'seek_tests()' - Seek in files, including to the end and back.
+//
+
+static int				// O - Status
+seek_tests(bool compression)		// I - Use compression?
+{
+  int		status = 0;		// Status of tests
+  size_t	i, j;			// Looping vars
+  int		ch,			// Current character
+		expected;		// Expected character
+  off_t		pos,			// Position in file
+		length;			// Length of file
+  cups_file_t	*fp;			// File
+  static const off_t lengths[] = { 100, 4096, 10000 };
+					// File lengths
+
+
+  for (i = 0; i < (sizeof(lengths) / sizeof(lengths[0])); i ++)
+  {
+    length = lengths[i];
+
+    testBegin("cupsFileSeek(" CUPS_LLFMT " %sbytes)", CUPS_LLCAST length, compression ? "compressed " : "");
+
+    if ((fp = cupsFileOpen("testseek.dat", compression ? "w9" : "w")) == NULL)
+    {
+      testEndMessage(false, "%s", strerror(errno));
+      return (status + 1);
+    }
+
+    for (pos = 0; pos < length; pos ++)
+      cupsFilePutChar(fp, (int)(pos % 251));
+
+    cupsFileClose(fp);
+
+    if ((fp = cupsFileOpen("testseek.dat", "r")) == NULL)
+    {
+      testEndMessage(false, "%s", strerror(errno));
+      status ++;
+      break;
+    }
+
+    // Seek forwards, to the end, and back again...
+    off_t offsets[] = { length / 2, length - 1, length, 1, length, length / 2, 0, length };
+					// Offsets in file
+
+    for (j = 0; j < (sizeof(offsets) / sizeof(offsets[0])); j ++)
+    {
+      if ((pos = cupsFileSeek(fp, offsets[j])) != offsets[j])
+      {
+        testEndMessage(false, "" CUPS_LLFMT " instead of " CUPS_LLFMT "", CUPS_LLCAST pos, CUPS_LLCAST offsets[j]);
+        break;
+      }
+
+      // Don't read at the end, the next seek needs to work without it...
+      if (pos == length)
+        continue;
+
+      expected = (int)(pos % 251);
+
+      if ((ch = cupsFileGetChar(fp)) != expected)
+      {
+        testEndMessage(false, "Got %d instead of %d at " CUPS_LLFMT "", ch, expected, CUPS_LLCAST pos);
+        break;
+      }
+    }
+
+    if (j < (sizeof(offsets) / sizeof(offsets[0])))
+      status ++;
+    else
+      testEnd(true);
+
+    cupsFileClose(fp);
+  }
+
+  // Remove the test file...
+  unlink("testseek.dat");
+
   return (status);
 }

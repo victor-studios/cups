@@ -35,6 +35,7 @@ struct _cups_file_s			// CUPS file structure...
 		buf[4096],		// Buffer
 		*ptr,			// Pointer into buffer
 		*end;			// End of buffer data
+  bool		is_gzip;		// Reading a gzip'd file?
   off_t		pos,			// Position in file
 		bufpos;			// File position for start of buffer
   z_stream	stream;			// (De)compression stream
@@ -1605,6 +1606,13 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
   if (pos == 0)
     return (cupsFileRewind(fp));
 
+  if (!fp->ptr)
+  {
+    // Preload a buffer to determine whether the file is compressed...
+    if (cups_fill(fp) < 0)
+      return (-1);
+  }
+
   if (fp->ptr)
   {
     bytes = (ssize_t)(fp->end - fp->buf);
@@ -1622,13 +1630,6 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
     }
   }
 
-  if (!fp->compressed && !fp->ptr)
-  {
-    // Preload a buffer to determine whether the file is compressed...
-    if (cups_fill(fp) <= 0)
-      return (-1);
-  }
-
   // Seek forwards or backwards...
   fp->eof = 0;
 
@@ -1637,9 +1638,13 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
     // Need to seek backwards...
     DEBUG_puts("2cupsFileSeek: SEEK BACKWARDS");
 
-    if (fp->compressed)
+    if (fp->is_gzip)
     {
-      inflateEnd(&fp->stream);
+      if (fp->compressed)
+      {
+        inflateEnd(&fp->stream);
+        fp->compressed = 0;
+      }
 
       lseek(fp->fd, 0, SEEK_SET);
       fp->bufpos = 0;
@@ -1651,7 +1656,7 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
         if (pos >= fp->bufpos && pos < (fp->bufpos + bytes))
 	  break;
 
-      if (bytes <= 0)
+      if (bytes < 0 || (bytes == 0 && pos != fp->bufpos))
         return (-1);
 
       fp->ptr = fp->buf + pos - fp->bufpos;
@@ -1672,7 +1677,7 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
     // Need to seek forwards...
     DEBUG_puts("2cupsFileSeek: SEEK FORWARDS");
 
-    if (fp->compressed)
+    if (fp->is_gzip)
     {
       while ((bytes = cups_fill(fp)) > 0)
       {
@@ -1680,7 +1685,7 @@ cupsFileSeek(cups_file_t *fp,		// I - CUPS file
 	  break;
       }
 
-      if (bytes <= 0)
+      if (bytes < 0 || (bytes == 0 && pos != fp->bufpos))
         return (-1);
 
       fp->ptr = fp->buf + pos - fp->bufpos;
@@ -1942,7 +1947,7 @@ cups_fill(cups_file_t *fp)		// I - CUPS file
 
   DEBUG_printf("9cups_fill: fp->compressed=%d", fp->compressed);
 
-  while (!fp->ptr || fp->compressed)
+  while ((!fp->ptr && fp->bufpos == 0) || fp->compressed)
   {
     // Check to see if we have read any data yet; if not, see if we have a
     // compressed file...
@@ -1950,6 +1955,7 @@ cups_fill(cups_file_t *fp)		// I - CUPS file
     {
       // Reset the file position in case we are seeking...
       fp->compressed = 0;
+      fp->is_gzip    = false;
 
       // Read the first bytes in the file to determine if we have a gzip'd file...
       if ((bytes = cups_read(fp, (char *)fp->buf, sizeof(fp->buf))) < 0)
@@ -2090,6 +2096,7 @@ cups_fill(cups_file_t *fp)		// I - CUPS file
       }
 
       fp->compressed = 1;
+      fp->is_gzip    = true;
     }
 
     if (fp->compressed)
